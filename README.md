@@ -1,3 +1,7 @@
+# *THIS APP WAS MADE WITH SOME USE OF AI, FOR MY PERSONAL USE AND IM MAKING IT PUBLIC.*
+
+
+
 # Nitro Control
 
 A NitroSense-style control app for Acer Nitro laptops on Linux (GTK4 +
@@ -69,7 +73,11 @@ After installing, open **Nitro Control** from the app menu, or run `nitro-contro
 | `admin.py` | Root helper that **always asks for your password**: repair, uninstall, installing optional packages |
 | `nitrocore.py` | Shared hardware and settings code |
 | `install.sh` | Installer |
+<<<<<<< HEAD
 | `battery-driver/` | Bundled copy of [frederik-h/acer-wmi-battery](https://github.com/frederik-h/acer-wmi-battery)
+=======
+| `battery-driver/` | Bundled copy of [frederik-h/acer-wmi-battery](https://github.com/frederik-h/acer-wmi-battery) |
+>>>>>>> 13b1735c3fe6dd2bb2cec110aaeae10dedb7a337
 
 The installer adds these driver options:
 
