@@ -89,7 +89,4 @@ Every part can run against a fake `/sys` tree. Set `NITRO_TEST_ROOT=/path/to/fak
 and `NITRO_NO_PKEXEC=1`, and point `NITRO_HELPER` / `NITRO_ADMIN` at the files in
 this folder. The test root is ignored whenever a helper runs through pkexec.
 
-## Licence
 
-The battery driver in `battery-driver/` is GPL-2.0-or-later. Choose a licence
-for the rest of the code before publishing.
