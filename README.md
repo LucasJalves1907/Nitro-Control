@@ -73,7 +73,7 @@ After installing, open **Nitro Control** from the app menu, or run `nitro-contro
 | `admin.py` | Root helper that **always asks for your password**: repair, uninstall, installing optional packages |
 | `nitrocore.py` | Shared hardware and settings code |
 | `install.sh` | Installer |
-| `battery-driver/` | Bundled copy of [frederik-h/acer-wmi-battery](https://github.com/frederik-h/acer-wmi-battery) (GPL-2.0-or-later, see its LICENSE) |
+| `battery-driver/` | Bundled copy of [frederik-h/acer-wmi-battery](https://github.com/frederik-h/acer-wmi-battery) |
 
 The installer adds these driver options:
 
