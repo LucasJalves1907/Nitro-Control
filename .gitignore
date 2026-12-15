@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+# DKMS / kernel build output
+battery-driver/*.o
+battery-driver/*.ko
+battery-driver/*.mod*
+battery-driver/.*.cmd
+battery-driver/Module.symvers
+battery-driver/modules.order
