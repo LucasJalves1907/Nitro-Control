@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Nitro Control
+Comment=Switch Acer Nitro performance modes
+Exec=/usr/local/bin/nitro-control
+Icon=power-profile-performance-symbolic
+Categories=Settings;HardwareSettings;
+Keywords=nitrosense;acer;fan;performance;turbo;
+StartupNotify=true

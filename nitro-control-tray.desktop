@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Nitro Control top-bar icon
+Comment=Quick performance-mode menu, battery saver screen rate and temperature alerts
+Exec=/usr/local/lib/nitro-control/tray.py
+Icon=power-profile-performance-symbolic
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

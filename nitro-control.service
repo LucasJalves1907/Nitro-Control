@@ -1,0 +1,12 @@
+[Unit]
+Description=Nitro Control background service (auto-switch, fan curves, battery saver, power limits)
+After=multi-user.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/lib/nitro-control/daemon.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
