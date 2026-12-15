@@ -1,3 +1,7 @@
+THIS APP WAS MADE WITH SOME USE OF AI, FOR MY PERSONAL USE AND IM MAKING IT PUBLIC.
+
+
+
 # Nitro Control
 
 A NitroSense-style control app for Acer Nitro laptops on Linux (GTK4 +
