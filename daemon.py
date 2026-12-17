@@ -32,7 +32,9 @@ import nitrocore as nc  # noqa: E402
 TICK = 2
 HISTORY = 300                 # graph samples (10 minutes)
 STATS_SAVE_EVERY = 60         # seconds
-GPU_POLL_EVERY = 10
+GPU_POLL_EVERY = 30
+GPU_HOT_C = 80          # nvidia-smi only runs when the GPU is at least this hot
+FAN_CHECK_EVERY = 60    # seconds between checks that a curve-controlled fan is still in custom mode
 SSD_POLL_EVERY = 3600
 TURBO_MARK = nc.RUN_DIR + "/turbo-off-by-saver"
 SAVER_SAVE = nc.RUN_DIR + "/saver-saved.json"   # what deep saver / dimming changed
@@ -78,6 +80,10 @@ class Service:
         self.ssd = None
         self.last_ssd_poll = 0
         self.last_preset = None
+        # Firmware reads (mode, fan mode) briefly freeze the whole laptop, so
+        # they are kept to a minimum: see nc.ProfileWatch.
+        self.profile = nc.ProfileWatch()
+        self.last_fan_check = 0
 
     def error(self, key, msg):
         if self.errors.get(key) != msg:
@@ -125,7 +131,7 @@ class Service:
 
     def modes(self, cfg, ac, bat):
         target = self.auto_target(cfg, ac, bat)
-        current = nc.get_profile()
+        current = self.profile.get()
         if self.auto_key and self.auto_set and current != self.auto_set:
             # You picked a mode yourself while a rule was active: that's the
             # one to come back to, not whatever was there before.
@@ -138,7 +144,7 @@ class Service:
             if temporary and self.before_auto and self.before_auto != current \
                     and not nc.active_preset(cfg):
                 try:
-                    nc.set_profile(self.before_auto)
+                    self.profile.value = nc.set_profile(self.before_auto)
                     log(f"{self.auto_key[0]} over: back to {self.before_auto}")
                 except (OSError, RuntimeError) as e:
                     self.error("auto-switch", str(e))
@@ -150,6 +156,7 @@ class Service:
             self.before_auto = current
         try:
             got = nc.set_profile(target[1])
+            self.profile.value = got
             log(f"{target[0]}: {got}")
             self.auto_key, self.auto_set = target, got
             self.clear("auto-switch")
@@ -201,12 +208,12 @@ class Service:
             if mode != "curve":
                 self.curve_pct, self.curve_emergency = {1: None, 2: None}, False
                 return
-            self.run_curve(cfg, cpu, gpu)
+            self.run_curve(cfg, cpu, gpu, resumed)
             self.clear("fans")
         except (OSError, RuntimeError) as e:
             self.error("fans", str(e))
 
-    def run_curve(self, cfg, cpu, gpu):
+    def run_curve(self, cfg, cpu, gpu, resumed=False):
         known = [t for t in (cpu, gpu) if t is not None]
         if not known:
             return
@@ -224,15 +231,24 @@ class Service:
         else:
             temps = {1: hottest, 2: hottest}
             curves = {1: cfg["fan_curve"], 2: cfg["fan_curve"]}
+        # Every fan read or write is a firmware call that briefly freezes the
+        # laptop, so speeds move in 5% steps (no write for a 1% wobble) and the
+        # fan mode is only re-checked once a minute or after sleep.
+        check = resumed or time.time() - self.last_fan_check > FAN_CHECK_EVERY
+        if check:
+            self.last_fan_check = time.time()
         for ch in (1, 2):
             target = nc.curve_pct(curves[ch], temps[ch])
+            target = max(nc.FAN_MIN_PCT, min(100, 5 * round(target / 5)))
             prev = self.curve_pct[ch]
             if prev is not None and target < prev:
                 target = max(target, prev - 5)      # slow down gently
             # Rewrite if changed, after an emergency, or if something (sleep,
             # the firmware) took the fan out of custom mode.
-            if target != prev or self.curve_emergency or nc.pwm_enable(ch) != "1":
-                nc.set_fans([ch], "custom", target)
+            lost = check and prev is not None and nc.pwm_enable(ch) != "1"
+            if target != prev or self.curve_emergency or lost:
+                nc.set_fans([ch], "custom", target, known_custom=prev is not None and not lost
+                            and not self.curve_emergency)
             self.curve_pct[ch] = target
         self.curve_emergency = False
 
@@ -361,7 +377,7 @@ class Service:
                     if b:
                         nc.write(z + "/constraint_1_power_limit_uw", b)
                 os.unlink(nc.RAPL_SAVE)
-                mode = nc.get_profile()
+                mode = self.profile.get()
                 if mode:
                     nc.set_profile(mode)        # let the firmware set its own limits again
                 self.rapl_active = False
@@ -372,7 +388,7 @@ class Service:
 
     # ---------------------------------------------------------- monitoring
 
-    def throttling(self):
+    def throttling(self, gpu_temp=None):
         now = time.time()
         c = nc.read_int(nc.THROTTLE_COUNT)
         if c is not None and self.throttle_count is not None and c > self.throttle_count:
@@ -381,7 +397,9 @@ class Service:
             key = datetime.date.today().isoformat()
             day[key] = day.get(key, 0) + (c - self.throttle_count)
         self.throttle_count = c
-        if now - self.last_gpu_poll >= GPU_POLL_EVERY and not nc.ROOT:
+        if gpu_temp is not None and gpu_temp < GPU_HOT_C * 1000:
+            self.gpu_throttle = None        # only real heat is reported, so a cool GPU needs no nvidia-smi call
+        elif now - self.last_gpu_poll >= GPU_POLL_EVERY and not nc.ROOT:
             self.last_gpu_poll = now
             self.gpu_throttle = self.gpu_throttle_reason()
 
@@ -434,7 +452,7 @@ class Service:
         days = st.setdefault("days", {})
         d = days.setdefault(today, {"ac": 0, "bat": 0, "modes": {}, "cpu_sum": 0, "gpu_sum": 0, "n": 0})
         d["ac" if ac is not False else "bat"] += dt
-        mode = nc.get_profile()
+        mode = self.profile.value
         if mode:
             d["modes"][mode] = d["modes"].get(mode, 0) + dt
         if cpu is not None and gpu is not None:
@@ -508,7 +526,7 @@ class Service:
         self.fans(cfg, cpu, gpu, resumed)
         self.battery_saver(cfg, ac)
         self.power_limits(cfg)
-        self.throttling()
+        self.throttling(gpu)
         self.ssd_health()
         self.collect_stats(cfg, ac, bat, cpu, gpu, dt)
 
@@ -516,7 +534,7 @@ class Service:
         state = {
             "time": now,
             "ac": ac,
-            "profile": nc.get_profile(),
+            "profile": self.profile.value,
             "auto_reason": self.auto_key[0] if self.auto_key else None,
             "app": list(self.app) if self.app else None,
             "game": self.app[0] if self.app and self.app[2] == "game" else None,

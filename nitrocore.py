@@ -9,6 +9,7 @@ import glob
 import json
 import os
 import re
+import select
 import tempfile
 import time
 
@@ -387,8 +388,48 @@ def fallback_mode(mode):
 
 
 def get_profile():
+    """Reads the mode from the firmware. Each such read freezes the whole laptop
+    for about 5 ms (enough to drop a frame in a game), so anything that runs
+    all the time uses ProfileWatch or the service's state file instead."""
     d = find_profile_dir()
     return read(d + "/profile") if d else None
+
+
+LEGACY_PROFILE = ROOT + "/sys/firmware/acpi/platform_profile"
+PROFILE_RECHECK = 60       # seconds; a safety net, normally the kernel tells us
+
+
+class ProfileWatch:
+    """The current mode without asking the firmware every few seconds. It reads
+    once, then again only when the kernel signals a change (a mode picked here,
+    with the NitroSense key, or by another app) or after PROFILE_RECHECK."""
+
+    def __init__(self):
+        self.value, self.when, self.f, self.poll = None, 0, None, None
+        try:
+            self.f = open(LEGACY_PROFILE)
+            self.value = self.f.read().strip() or None
+            self.when = time.time()
+            self.poll = select.poll()
+            self.poll.register(self.f, select.POLLPRI | select.POLLERR)
+        except OSError:
+            self.f, self.poll = None, None
+
+    def get(self):
+        if self.poll is None:
+            # No change signal (test mode, or an older kernel): fake files are
+            # cheap to read; on real hardware read at most every 10 seconds.
+            if ROOT or self.value is None or time.time() - self.when > 10:
+                self.value, self.when = get_profile(), time.time()
+            return self.value
+        try:
+            if self.poll.poll(0) or time.time() - self.when > PROFILE_RECHECK:
+                self.f.seek(0)
+                self.value = self.f.read().strip() or get_profile()   # this read re-arms the signal
+                self.when = time.time()
+        except OSError:
+            self.value, self.when = get_profile(), time.time()
+        return self.value
 
 
 def set_profile(mode):
@@ -453,7 +494,7 @@ def pwm_enable(channel):
     return read(f"{acer}/pwm{channel}_enable") if acer else None
 
 
-def set_fans(channels, mode, pct=None):
+def set_fans(channels, mode, pct=None, known_custom=False):
     """channels: list of 1 (CPU) / 2 (GPU); mode: auto, max or custom."""
     acer = find_hwmon("acer")
     if not acer or not os.path.exists(acer + "/pwm1_enable"):
@@ -465,7 +506,9 @@ def set_fans(channels, mode, pct=None):
             write(f"{acer}/pwm{c}_enable", 0)
         elif mode == "custom":
             pct = max(FAN_MIN_PCT, min(100, int(pct)))
-            if read(f"{acer}/pwm{c}_enable") != "1":
+            # Reading pwm_enable is a firmware call too: skip it when the caller
+            # already knows the fan is in custom mode.
+            if not known_custom and read(f"{acer}/pwm{c}_enable") != "1":
                 write(f"{acer}/pwm{c}_enable", 1)
             write(f"{acer}/pwm{c}", (pct * 255 + 50) // 100)
         else:

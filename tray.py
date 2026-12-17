@@ -252,6 +252,8 @@ class Tray:
         self.dnd = DndManager()
         self.alerts = Alerts()
         self.preset_names = None
+        self.profile_cache, self.profile_when = None, 0
+        self.mic_cache, self.mic_when = None, 0
         if Notify:
             Notify.init("Nitro Control")
         self.indicator = None
@@ -329,10 +331,24 @@ class Tray:
         open_item = Gtk.MenuItem(label="Open Nitro Control")
         open_item.connect("activate", lambda *_: subprocess.Popen([APP]))
         menu.append(open_item)
+        quit_item = Gtk.MenuItem(label="Quit Nitro Control")
+        quit_item.connect("activate", self.on_quit)
+        menu.append(quit_item)
         menu.show_all()
         return menu
 
     # ------------------------------------------------------------ actions
+
+    def on_quit(self, *_):
+        """Closes the window (if open) and this icon. The background service keeps
+        running, so fans, modes and limits keep working; the icon comes back at the
+        next login or when Nitro Control is opened."""
+        app_id = os.environ.get("NITRO_APP_ID", "io.github.nitrocontrol")
+        subprocess.run(["gdbus", "call", "--session", "--dest", app_id,
+                        "--object-path", "/" + app_id.replace(".", "/"),
+                        "--method", "org.gtk.Actions.Activate", "quit", "[]", "{}"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+        Gtk.main_quit()
 
     def on_mode(self, item, key):
         if not self.updating and item.get_active():
@@ -364,6 +380,7 @@ class Tray:
     def on_mic(self, item):
         if not self.updating:
             set_mic_muted(item.get_active())
+            self.mic_when = 0
 
     def on_cam(self, item):
         if not self.updating:
@@ -376,7 +393,13 @@ class Tray:
         state = nc.load_state()
         ac = nc.on_ac()
         cpu, gpu, _ = nc.temps()
-        profile = nc.get_profile()
+        # The mode comes from the service's state file: reading it from the
+        # firmware every 2 seconds would briefly freeze the laptop each time.
+        profile = state.get("profile") if state else None
+        if not profile:
+            if time.time() - self.profile_when > 15:
+                self.profile_cache, self.profile_when = nc.get_profile(), time.time()
+            profile = self.profile_cache
 
         if self.indicator:
             if [p["name"] for p in cfg["presets"]] != self.preset_names:
@@ -396,7 +419,9 @@ class Tray:
                 item.set_active(key == (p["fans"] if p else cfg["fan_mode"]))
             self.clean_item.set_sensitive(fan_ok)
             self.auto_item.set_active(cfg["auto_switch"]["enabled"])
-            m = mic_muted()
+            if time.time() - self.mic_when > 10:
+                self.mic_cache, self.mic_when = mic_muted(), time.time()
+            m = self.mic_cache
             self.mic_item.set_visible(m is not None)
             self.mic_item.set_active(bool(m))
             cam = nc.camera_enabled()

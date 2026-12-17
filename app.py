@@ -450,6 +450,11 @@ class NitroWindow(Adw.ApplicationWindow):
         self.rule_rows = []
         self.ui = nc.load_ui()
         self.in_tray = False
+        # Mode, fan mode and battery temperature are firmware reads that briefly
+        # freeze the whole laptop (a dropped frame in games), so they come from
+        # the service's state file or a short cache instead of every refresh.
+        self.cache = {}
+        self.expect_profile = None
         self.connect("close-request", self.on_close)
 
         self.toasts = Adw.ToastOverlay()
@@ -492,6 +497,27 @@ class NitroWindow(Adw.ApplicationWindow):
         self.query_gpu_mode()
         self.refresh()
         GLib.timeout_add_seconds(REFRESH_SECONDS, self.refresh)
+
+    def cached(self, key, seconds, fn):
+        hit = self.cache.get(key)
+        if hit is None or time.time() - hit[0] > seconds:
+            hit = (time.time(), fn())
+            self.cache[key] = hit
+        return hit[1]
+
+    def current_profile(self):
+        st = self.state
+        if self.expect_profile:
+            key, since = self.expect_profile
+            if st and (st.get("profile") == key or since + 3 < st.get("time", 0) < time.time() + 5):
+                self.expect_profile = None          # the service has caught up
+            elif time.time() - since < 6:
+                return key
+            else:
+                self.expect_profile = None
+        if st and st.get("profile"):
+            return st["profile"]
+        return self.cached("profile", 10, nc.get_profile)
 
     def on_close(self, *_):
         if self.cooling.running:
@@ -656,7 +682,7 @@ class NitroWindow(Adw.ApplicationWindow):
         if self.presets_key != json.dumps([self.cfg["presets"], self.cfg["preset"]["active"]]):
             self.rebuild_presets()
 
-        current = nc.get_profile()
+        current = self.current_profile()
         a = self.cfg["auto_switch"]
         self.updating = True
         for key, btn in self.mode_buttons.items():
@@ -687,6 +713,7 @@ class NitroWindow(Adw.ApplicationWindow):
 
     def on_mode_toggled(self, btn, key):
         if not self.updating and btn.get_active():
+            self.expect_profile = (key, time.time())
             self.run_helper(["profile", key], f"switch to {mode_name(key)}")
 
     def on_quick_auto_toggled(self, row, _p):
@@ -789,14 +816,14 @@ class NitroWindow(Adw.ApplicationWindow):
 
         preset = nc.active_preset(self.cfg)
         wanted = preset["fans"] if preset else self.cfg["fan_mode"]
-        mode = "curve" if wanted == "curve" else read_fan_mode()
+        mode = "curve" if wanted == "curve" else self.cached("fan_mode", 15, read_fan_mode)
         cleaning = bool(self.state and self.state.get("fan_cleaning"))
         self.updating = True
         for key, b in self.fan_mode_buttons.items():
             b.set_active(key == mode and not cleaning)
         if mode == "custom":
             for key, _, ch in FANS:
-                pct = read_fan_pct(ch)
+                pct = self.cached(f"fan_pct{ch}", 15, lambda ch=ch: read_fan_pct(ch))
                 if pct is not None and key not in self.pending_fan:
                     self.fan_scales[key].set_value(max(nc.FAN_MIN_PCT, pct))
         self.updating = False
@@ -970,7 +997,7 @@ class NitroWindow(Adw.ApplicationWindow):
             cr.fill()
 
     def refresh_battery(self):
-        b, st = nc.battery_info(), battery_settings()
+        b, st = nc.battery_info(), self.cached("battery", 60, battery_settings)
         if b:
             state = BATTERY_STATUS.get(b["status"] or "", (b["status"] or "").lower())
             self.bat_charge.set_label("–" if b["capacity"] is None else f"{b['capacity']}% · {state}")
@@ -1165,7 +1192,8 @@ class NitroWindow(Adw.ApplicationWindow):
             self.mon_gpu_power.set_label("saving power")
             self.show_gpu_apps([])
         else:
-            self.query_gpu()
+            if self.stack.get_visible_child_name() == "monitor":
+                self.query_gpu()            # nvidia-smi only while you're looking at it
             if self.gpu_stats:
                 self.mon_gpu_use.set_label(self.gpu_stats[0])
                 self.mon_gpu_power.set_label(self.gpu_stats[1])
@@ -1506,7 +1534,7 @@ class NitroWindow(Adw.ApplicationWindow):
         if nc.active_preset(self.cfg):
             self.auto_now.set_label("paused (a preset is on)")
         elif reason:
-            self.auto_now.set_label(f"{reason} → {mode_name(nc.get_profile())}")
+            self.auto_now.set_label(f"{reason} → {mode_name(self.current_profile())}")
         else:
             self.auto_now.set_label("off" if not a["enabled"] else "waiting")
         if st and st.get("errors"):
@@ -1954,6 +1982,7 @@ class NitroWindow(Adw.ApplicationWindow):
             else:
                 if on_ok:
                     on_ok()
+                self.cache.clear()          # something changed: read the hardware once more
                 self.cfg_mtime = None
                 self.refresh()
         proc.communicate_utf8_async(None, None, done)
@@ -1973,6 +2002,11 @@ class NitroApp(Adw.Application):
     def __init__(self):
         super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
         self.accent_provider = None
+        # "quit" can be triggered from outside over D-Bus: the top-bar icon's
+        # "Quit Nitro Control" uses it to close the window properly.
+        quit_action = Gio.SimpleAction.new("quit", None)
+        quit_action.connect("activate", lambda *_: self.quit())
+        self.add_action(quit_action)
 
     def apply_look(self, ui):
         sm = Adw.StyleManager.get_default()
