@@ -26,6 +26,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 
 APP_ID = os.environ.get("NITRO_APP_ID", "io.github.nitrocontrol")
+HIDDEN_QUIT_S = int(os.environ.get("NITRO_HIDDEN_QUIT_S", 120))   # hidden this long: close for real
 ROOT = nc.ROOT
 LIB = os.path.dirname(os.path.realpath(__file__))
 HELPER = os.environ.get("NITRO_HELPER", "/usr/local/lib/nitro-control/helper.py")
@@ -519,12 +520,23 @@ class NitroWindow(Adw.ApplicationWindow):
             return st["profile"]
         return self.cached("profile", 10, nc.get_profile)
 
+    def quit_if_hidden(self, gen):
+        if self.in_tray and gen == self.hide_gen and not self.cooling.running:
+            self.get_application().quit()
+        return False
+
     def on_close(self, *_):
         if self.cooling.running:
             self.cooling.stop()
         if self.ui["close_to_tray"] and not ROOT and program_running("nitro-control/tray.py"):
             self.set_visible(False)          # stays in the top bar
             self.in_tray = True
+            # A hidden window still holds ~300 MB of memory. Reopening takes
+            # under 2 seconds, so after a while hidden the window closes for
+            # real; the top-bar icon and the service keep running.
+            self.hide_gen = getattr(self, "hide_gen", 0) + 1
+            gen = self.hide_gen
+            GLib.timeout_add_seconds(HIDDEN_QUIT_S, lambda: self.quit_if_hidden(gen))
             return True
         return False
 

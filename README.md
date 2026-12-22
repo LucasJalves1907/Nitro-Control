@@ -46,7 +46,21 @@ running Zorin OS 18 (GNOME on X11). Other Nitro and Predator models that use the
   - Theme and accent colour, and the mode to use at startup.
   - Settings backup, import and reset, plus Repair and Uninstall.
 - **Top-bar icon:** quick menu for modes, presets, fans, auto-switch, the mic
-  and the webcam.
+  and the webcam, plus Quit (closes the window and the icon; the service keeps
+  running).
+- **Full performance when you want it:**
+  - In Performance on the charger, the CPU is told to favour speed
+    (`energy_performance_preference`), so it reaches full clocks sooner.
+  - The installer turns on NVIDIA Dynamic Boost (`nvidia-powerd`), which lets
+    the GPU use up to its full power (75 W instead of 60 W on the RTX 4060).
+    It's turned off again if the laptop doesn't support it.
+  - A mode the firmware refused once (usually Turbo) is tested again at each
+    install.
+- **Light on the system:** reading the mode or fan settings goes through the
+  laptop's firmware and briefly freezes every CPU core (a dropped frame in
+  games), so the service waits for the kernel's change signal instead of
+  polling. A window hidden in the top bar closes after 2 minutes to free its
+  memory.
 
 ## Install
 
@@ -73,11 +87,7 @@ After installing, open **Nitro Control** from the app menu, or run `nitro-contro
 | `admin.py` | Root helper that **always asks for your password**: repair, uninstall, installing optional packages |
 | `nitrocore.py` | Shared hardware and settings code |
 | `install.sh` | Installer |
-<<<<<<< HEAD
-| `battery-driver/` | Bundled copy of [frederik-h/acer-wmi-battery](https://github.com/frederik-h/acer-wmi-battery)
-=======
 | `battery-driver/` | Bundled copy of [frederik-h/acer-wmi-battery](https://github.com/frederik-h/acer-wmi-battery) |
->>>>>>> 13b1735c3fe6dd2bb2cec110aaeae10dedb7a337
 
 The installer adds these driver options:
 

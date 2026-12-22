@@ -18,7 +18,9 @@ FAN_OPTS="$BASE_OPTS force_caps=7206"
 
 reload_driver() {   # extra module options, if any, in "$@"
   modprobe -r acer_wmi 2>/dev/null || { echo "Couldn't unload the Acer driver right now. Reboot to apply."; return 1; }
-  modprobe acer_wmi "$@"
+  modprobe acer_wmi "$@" || return 1
+  # The service keeps the driver's files open: give it the new ones.
+  systemctl try-restart nitro-control.service 2>/dev/null || true
 }
 
 acer_hwmon() {
@@ -65,6 +67,78 @@ install_files() {
   systemctl daemon-reload
   systemctl enable nitro-control.service >/dev/null 2>&1
   systemctl restart nitro-control.service
+}
+
+# NVIDIA Dynamic Boost: lets the GPU use up to its full power (75 W on the
+# RTX 4060 instead of 60 W) when the CPU has power to spare. The driver ships
+# the service file only as documentation, so it never runs unless installed.
+POWERD_UNIT=/etc/systemd/system/nvidia-powerd.service
+POWERD_MARK="# Installed by Nitro Control"
+POWERD_DBUS=/etc/dbus-1/system.d/nvidia-powerd-nitro-control.conf
+gpu_boost_on() {
+  [ -x /usr/bin/nvidia-powerd ] || return 0
+  if [ ! -e "$POWERD_UNIT" ] && [ ! -e /lib/systemd/system/nvidia-powerd.service ] \
+     && [ ! -e /usr/lib/systemd/system/nvidia-powerd.service ]; then
+    src=$(ls /usr/share/doc/nvidia-kernel-common-*/nvidia-powerd.service 2>/dev/null | sort -V | tail -1)
+    [ -n "$src" ] || return 0
+    { echo "$POWERD_MARK"; cat "$src"; } > "$POWERD_UNIT"
+    systemctl daemon-reload
+  fi
+  # nvidia-powerd also needs to own its D-Bus name, which the driver package
+  # doesn't allow either.
+  if head -1 "$POWERD_UNIT" 2>/dev/null | grep -qx "$POWERD_MARK" && [ ! -e "$POWERD_DBUS" ]; then
+    cat > "$POWERD_DBUS" <<'XML'
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-BUS Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<!-- Installed by Nitro Control, for NVIDIA Dynamic Boost (nvidia-powerd) -->
+<busconfig>
+  <policy user="root">
+    <allow own="nvidia.powerd.server"/>
+    <allow send_destination="nvidia.powerd.server"/>
+    <allow receive_sender="nvidia.powerd.server"/>
+  </policy>
+  <policy context="default">
+    <allow send_destination="nvidia.powerd.server"/>
+    <allow receive_sender="nvidia.powerd.server"/>
+  </policy>
+</busconfig>
+XML
+    systemctl reload dbus 2>/dev/null || true
+    systemctl restart nvidia-powerd.service 2>/dev/null || true
+  fi
+  systemctl enable --now nvidia-powerd.service >/dev/null 2>&1 || true
+  sleep 2
+  if systemctl is-active --quiet nvidia-powerd.service; then
+    echo "NVIDIA Dynamic Boost is on: GPU power up to $(nvidia-smi --query-gpu=power.max_limit --format=csv,noheader 2>/dev/null)."
+  else
+    echo "NVIDIA Dynamic Boost isn't supported by this laptop; turned it off again."
+    systemctl disable --now nvidia-powerd.service >/dev/null 2>&1 || true
+  fi
+}
+gpu_boost_off() {
+  if head -1 "$POWERD_UNIT" 2>/dev/null | grep -qx "$POWERD_MARK"; then
+    systemctl disable --now nvidia-powerd.service >/dev/null 2>&1 || true
+    rm -f "$POWERD_UNIT" "$POWERD_DBUS"
+    systemctl reload dbus 2>/dev/null || true
+    systemctl daemon-reload
+  fi
+}
+
+# A mode the firmware refused once is never tried again, so check again at each
+# install (on the charger, where every mode should be allowed).
+retest_refused_modes() {
+  local d f=/var/lib/nitro-control/refused-modes.json was
+  d=$(profile_dir) || return 0
+  [ -s "$f" ] && grep -q performance "$f" || return 0
+  grep -qx 1 /sys/class/power_supply/A*/online 2>/dev/null || return 0
+  was=$(cat "$d/profile")
+  if echo performance > "$d/profile" 2>/dev/null; then
+    echo "[]" > "$f"
+    echo "Turbo works now: it's back in the list of modes."
+  else
+    echo "Turbo: the firmware still refuses it (this laptop's top mode is Performance)."
+  fi
+  echo "$was" > "$d/profile" 2>/dev/null || true
 }
 
 BAT_NAME=acer-wmi-battery
@@ -123,6 +197,7 @@ case "${1:-}" in
     systemctl disable --now nitro-control.service 2>/dev/null || true
     pkill -f "$LIB/tray.py" 2>/dev/null || true   # it puts the refresh rate and notifications back
     remove_battery_driver
+    gpu_boost_off
     rm -rf "$LIB" /etc/nitro-control /var/lib/nitro-control /usr/local/share/nitro-control
     rm -f /usr/local/bin/nitro-control /usr/local/libexec/nitro-control-helper \
           /usr/share/polkit-1/actions/io.github.nitrocontrol.policy \
@@ -184,9 +259,11 @@ case "${1:-}" in
     reload_driver && echo "Reloaded the Acer driver."
     if d=$(profile_dir); then
       echo "Performance modes enabled. Available: $(cat "$d/choices")"
+      retest_refused_modes
     else
       echo "Installed, but Acer performance modes didn't appear yet. Try rebooting."
     fi
+    gpu_boost_on
     systemctl is-active --quiet nitro-control.service && echo "Background service is running."
     echo "Open 'Nitro Control' from your app menu, or run: nitro-control"
     echo "The top-bar icon starts with the app, and at every login."

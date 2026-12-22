@@ -24,6 +24,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
@@ -38,6 +39,9 @@ FAN_CHECK_EVERY = 60    # seconds between checks that a curve-controlled fan is 
 SSD_POLL_EVERY = 3600
 TURBO_MARK = nc.RUN_DIR + "/turbo-off-by-saver"
 SAVER_SAVE = nc.RUN_DIR + "/saver-saved.json"   # what deep saver / dimming changed
+EPP_GLOB = nc.ROOT + "/sys/devices/system/cpu/cpu[0-9]*/cpufreq/energy_performance_preference"
+EPP_SAVE = nc.RUN_DIR + "/epp-before"            # the CPU's own setting, put back later
+TOP_MODES = ("balanced-performance", "performance")
 DUST_TEMP_RANGE = (60, 70)    # compare fan speed at this CPU temperature over weeks
 DUST_RISE = 0.15              # 15% faster at the same temperature = dusty
 
@@ -84,6 +88,7 @@ class Service:
         # they are kept to a minimum: see nc.ProfileWatch.
         self.profile = nc.ProfileWatch()
         self.last_fan_check = 0
+        self.wake = threading.Event()        # lets the service stop at once without polling
 
     def error(self, key, msg):
         if self.errors.get(key) != msg:
@@ -386,6 +391,37 @@ class Service:
         except (OSError, RuntimeError, ValueError) as e:
             self.error("power-limits", str(e))
 
+    def cpu_response(self, ac, force_off=False):
+        """In Performance (or Turbo) on the charger, tell the CPU to favour speed
+        over saving power (energy_performance_preference "performance"): it then
+        reaches full clocks sooner, which keeps game frame times steadier. The
+        desktop's power profile normally keeps it at "balance_performance".
+        Put back as it was in every other case."""
+        files = sorted(glob.glob(EPP_GLOB))
+        if not files:
+            return
+        want = not force_off and ac is not False and self.profile.value in TOP_MODES
+        try:
+            if want:
+                cur = nc.read(files[0])
+                if cur != "performance":
+                    if not os.path.exists(EPP_SAVE) and cur:
+                        os.makedirs(nc.RUN_DIR, exist_ok=True)
+                        nc.write(EPP_SAVE, cur)
+                    for f in files:
+                        nc.write(f, "performance")
+                    log("CPU set to respond at full speed (Performance on the charger)")
+            elif os.path.exists(EPP_SAVE):
+                old = nc.read(EPP_SAVE) or "balance_performance"
+                for f in files:
+                    if nc.read(f) == "performance":
+                        nc.write(f, old)
+                os.unlink(EPP_SAVE)
+                log(f"CPU response back to {old}")
+            self.clear("cpu-response")
+        except OSError as e:
+            self.error("cpu-response", str(e))
+
     # ---------------------------------------------------------- monitoring
 
     def throttling(self, gpu_temp=None):
@@ -526,6 +562,7 @@ class Service:
         self.fans(cfg, cpu, gpu, resumed)
         self.battery_saver(cfg, ac)
         self.power_limits(cfg)
+        self.cpu_response(ac)
         self.throttling(gpu)
         self.ssd_health()
         self.collect_stats(cfg, ac, bat, cpu, gpu, dt)
@@ -559,6 +596,7 @@ class Service:
 
     def shutdown(self, *_):
         self.running = False
+        self.wake.set()
 
     def cleanup(self):
         cfg = nc.load_config()
@@ -566,6 +604,7 @@ class Service:
             if any(v is not None for v in self.curve_pct.values()) or self.cleaning:
                 nc.set_fans([1, 2], "auto")     # never leave fans stuck at a fixed speed
             self.turbo(False)
+            self.cpu_response(None, force_off=True)
             self.saver_extras(False, cfg["battery_saver"])
         except (OSError, RuntimeError):
             pass
@@ -587,10 +626,7 @@ class Service:
                 log(f"unexpected error: {e!r}")
             if once:
                 break
-            for _ in range(TICK * 10):
-                if not self.running:
-                    break
-                time.sleep(0.1)
+            self.wake.wait(TICK)                 # sleeps the whole tick; a stop signal ends it early
         if not once:
             self.cleanup()
         log("Nitro Control service stopped")

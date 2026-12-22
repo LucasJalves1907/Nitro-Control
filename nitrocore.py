@@ -406,22 +406,61 @@ class ProfileWatch:
 
     def __init__(self):
         self.value, self.when, self.f, self.poll = None, 0, None, None
+        self.last_open = 0
+        self.open()
+
+    def open(self):
+        self.last_open = time.time()
+        if self.f:
+            try:
+                self.f.close()
+            except OSError:
+                pass
+        self.f, self.poll = None, None
         try:
+            if ROOT:
+                raise OSError("test files can't signal changes")
             self.f = open(LEGACY_PROFILE)
-            self.value = self.f.read().strip() or None
-            self.when = time.time()
+            v = self.f.read().strip()
+            if not v:
+                raise OSError("empty")
+            self.value, self.when = v, time.time()
             self.poll = select.poll()
             self.poll.register(self.f, select.POLLPRI | select.POLLERR)
         except OSError:
+            if self.f:
+                self.f.close()
             self.f, self.poll = None, None
 
     def get(self):
+        now = time.time()
         if self.poll is None:
-            # No change signal (test mode, or an older kernel): fake files are
-            # cheap to read; on real hardware read at most every 10 seconds.
-            if ROOT or self.value is None or time.time() - self.when > 10:
-                self.value, self.when = get_profile(), time.time()
+            # No change signal (test mode, an older kernel, or the Acer driver
+            # is being reloaded): try to open the file again now and then, and
+            # meanwhile read the mode directly, at most every 10 seconds on
+            # real hardware (fake test files are cheap to read).
+            if not ROOT and now - self.last_open > 10:
+                self.open()
+                if self.poll is not None:
+                    return self.value
+            if ROOT or self.value is None or now - self.when > 10:
+                self.value, self.when = get_profile(), now
             return self.value
+        try:
+            if self.poll.poll(0) or now - self.when > PROFILE_RECHECK:
+                self.f.seek(0)
+                v = self.f.read().strip()       # this read re-arms the signal
+                if not v:
+                    raise OSError("empty")
+                self.value, self.when = v, now
+        except OSError:
+            # Reloading the Acer driver replaces the file, and the old one then
+            # signals a "change" forever and fails every read. Open the new one
+            # instead of falling back to a slow firmware read every tick.
+            self.open()
+            if self.poll is None:
+                self.value, self.when = get_profile(), now
+        return self.value
         try:
             if self.poll.poll(0) or time.time() - self.when > PROFILE_RECHECK:
                 self.f.seek(0)
